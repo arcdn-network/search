@@ -1,13 +1,12 @@
 require('dotenv').config({ path: require('node:path').join(__dirname, '../.env'), quiet: true });
 
-const { client1, client2 } = require('../utils/client');
-const { IS_DEV } = require('../utils/config');
+const { client } = require('../utils/client');
+const BOT_USERNAME = 'Atheneas_Data_Bot';
 
 async function register() {
-  const client = IS_DEV ? client1 : client2;
   try {
     await client.connect();
-    const bot = await client.getEntity('Atheneas_Data_Bot');
+    const bot = await client.getEntity(BOT_USERNAME);
     if (!bot.bot) throw new Error('El destinatario no es un bot de Telegram.');
 
     const start = await client.sendMessage(bot, { message: '/start' });
@@ -20,11 +19,12 @@ async function register() {
 
     if (!welcome) throw new Error('El bot no respondió a /start en 30 segundos.');
     console.log('Respuesta del bot:', welcome.message || '(sin texto)');
-    if (welcome.replyMarkup) {
+    const invitesRegistration = /registra tu cuenta[^\r\n]*\/register\b/i.test(welcome.message || '');
+    if (welcome.replyMarkup && !invitesRegistration) {
       throw new Error('El bot mostró opciones. Revisa el chat antes de enviar /register.');
     }
     await client.sendMessage(bot, { message: '/register' });
-    console.log('Telegram aceptó /start y /register para @Atheneas_Data_Bot.');
+    console.log(`Telegram aceptó /start y /register para @${BOT_USERNAME}.`);
   } finally {
     await client.disconnect();
   }

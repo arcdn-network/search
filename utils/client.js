@@ -12,16 +12,12 @@ const createClient = (apiId, apiHash, session) => {
   });
 };
 
-const client1 = createClient(
-  Number(process.env.TELEGRAM_API_ID_1),
-  process.env.TELEGRAM_API_HASH_1,
-  process.env.TELEGRAM_SESSION_1,
+const { IS_DEV } = require('./config');
+const suffix = IS_DEV ? 1 : 2;
+const client = createClient(
+  Number(process.env[`TELEGRAM_API_ID_${suffix}`]),
+  process.env[`TELEGRAM_API_HASH_${suffix}`],
+  process.env[`TELEGRAM_SESSION_${suffix}`],
 );
 
-const client2 = createClient(
-  Number(process.env.TELEGRAM_API_ID_2),
-  process.env.TELEGRAM_API_HASH_2,
-  process.env.TELEGRAM_SESSION_2,
-);
-
-module.exports = { client1, client2 };
+module.exports = { client };

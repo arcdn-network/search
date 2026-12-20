@@ -3,23 +3,20 @@ const { GRUPO_ID } = require('../utils/config');
 const CMDS_VALIDOS = ['telp', 'serum', 'op', 'claro', 'movistar', 'bitel'];
 const restringirHorario = true;
 
-const telegramOsiptel = (app, client) => {
-  app.get('/osiptel/:cmd/:telefono', async (req, res) => {
+const telegramOsiptel = (app, client, queued) => {
+  app.get('/osiptel/:cmd/:telefono', queued(async (req, res) => {
     try {
       if (restringirHorario && !estaEnHorarioPermitido()) {
         return res.status(403).json({
           success: false,
+          code: 'OUTSIDE_HOURS',
           error: 'Servicio disponible de 8am a 10pm',
         });
       }
 
       const { cmd, telefono } = req.params;
-      const auditEmail = req.headers['x-audit-email'] || 'desconocido';
-      const auditReseller = req.headers['x-audit-reseller'] || 'DESCONOCIDO';
-
-      if (!auditEmail || !auditReseller) {
-        return res.status(400).json({ success: false, error: 'Debe enviar email y reseller.' });
-      }
+      const requestId = req.get('x-request-id');
+      const reseller = req.get('x-audit-reseller');
 
       if (!CMDS_VALIDOS.includes(cmd)) {
         return res.status(400).json({
@@ -35,40 +32,33 @@ const telegramOsiptel = (app, client) => {
         });
       }
 
-      // 🔍 Auditoría
-      await client.sendMessage(GRUPO_ID, {
-        message: `Consulta realizada por <code>${auditEmail}</code>\nCliente de ${auditReseller}`,
-        parseMode: 'html',
-      });
+      if (/^[a-f0-9-]{36}$/i.test(requestId ?? '') || reseller) {
+        const reference = /^[a-f0-9-]{36}$/i.test(requestId ?? '') ? `Consulta ${requestId}\n` : '';
+        const supplier = /^[a-z0-9 _-]{1,40}$/i.test(reseller ?? '') ? reseller : 'DESCONOCIDO';
+        await client.sendMessage(GRUPO_ID, { message: `${reference}Cliente de ${supplier}` });
+      }
+      if (res.destroyed) return;
 
-      const { sent, textoPromise } = await prepararYEnviar(client, cmd, telefono);
+      const texto = await prepararYEnviar(client, cmd, telefono);
+      const confirmedNotFound = sinResultados(texto);
+      const titular = confirmedNotFound ? null : parsearRespuesta(texto);
 
-      const texto = await textoPromise;
-      const titular = parsearRespuesta(texto);
-
-      res.json({ success: true, telefono, titular });
+      res.json({ success: true, telefono, titular, confirmedNotFound });
     } catch (error) {
-      res.status(500).json({ success: false, error: error.message });
+      if (res.destroyed) return;
+      const timeout = error.code === 'PROVIDER_TIMEOUT';
+      res.status(timeout ? 504 : 502).json({ success: false, code: timeout ? 'PROVIDER_TIMEOUT' : 'PROVIDER_UNAVAILABLE' });
     }
-  });
+  }));
 };
 
 const prepararYEnviar = async (client, cmd, telefono) => {
-  let resolveId;
-
-  const idPromise = new Promise((resolve) => {
-    resolveId = resolve;
-  });
-
-  const textoPromise = esperarRespuesta(client, idPromise);
-
-  const sent = await client.sendMessage(GRUPO_ID, {
+  const idPromise = Promise.resolve().then(() => client.sendMessage(GRUPO_ID, {
     message: `/${cmd} ${telefono}`,
-  });
-
-  resolveId(sent.id);
-
-  return { sent, textoPromise };
+  })).then((sent) => sent.id);
+  const [, respuesta] = await Promise.allSettled([idPromise, esperarRespuesta(client, idPromise)]);
+  if (respuesta.status === 'rejected') throw respuesta.reason;
+  return respuesta.value;
 };
 
 const esperarRespuesta = (client, idPromise, timeout = 25000, ventana = 3000) => {
@@ -77,14 +67,10 @@ const esperarRespuesta = (client, idPromise, timeout = 25000, ventana = 3000) =>
     let ventanaTimer = null;
     let mensajeEnviadoId = null;
 
-    idPromise.then((id) => {
-      mensajeEnviadoId = id;
-    });
-
     const timer = setTimeout(() => {
       clearTimeout(ventanaTimer);
       client.removeEventHandler(handler);
-      reject(new Error('Timeout: sin respuesta en el tiempo esperado'));
+      reject(Object.assign(new Error('Telegram no respondió a tiempo'), { code: 'PROVIDER_TIMEOUT' }));
     }, timeout);
 
     const resolverConMejor = () => {
@@ -110,8 +96,7 @@ const esperarRespuesta = (client, idPromise, timeout = 25000, ventana = 3000) =>
         msgText.includes('BITEL') ||
         msgText.includes('MOVISTAR') ||
         msgText.includes('TITULAR') ||
-        msgText.includes('Sin Resultados') ||
-        msgText.includes('No se hallaron');
+        sinResultados(msgText);
 
       if (!esRespuestaFinal) return;
 
@@ -122,16 +107,25 @@ const esperarRespuesta = (client, idPromise, timeout = 25000, ventana = 3000) =>
     };
 
     client.addEventHandler(handler, new NewMessage({ chats: [GRUPO_ID] }));
+    idPromise.then((id) => {
+      mensajeEnviadoId = id;
+    }, (error) => {
+      clearTimeout(timer);
+      client.removeEventHandler(handler);
+      reject(error);
+    });
   });
 };
 
 const toTitleCase = (str) => str.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 
+const sinResultados = (texto) => {
+  const normalizado = texto.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  return /sin resultados|no se hallaron|no se encontro informacion/.test(normalizado);
+};
+
 const parsearRespuesta = (texto) => {
   if (!texto || typeof texto !== 'string') return null;
-  if (texto.includes('Sin Resultados')) return null;
-  if (texto.includes('[✖️] No se encontro informacion para los datos ingresados.')) return null;
-  if (texto.includes('No se encontro informacion')) return null;
 
   const limpio = texto.replace(/\*\*|`/g, '');
   const linea = limpio.split('\n').find((l) => l.toUpperCase().includes('TITULAR'));
@@ -155,8 +149,10 @@ const limpiarNombre = (nombre) => {
 };
 
 const estaEnHorarioPermitido = () => {
-  const hora = new Date().getHours();
-  return hora >= 8;
+  const hora = Number(new Intl.DateTimeFormat('es-PE', {
+    timeZone: 'America/Lima', hour: 'numeric', hourCycle: 'h23',
+  }).format(new Date()));
+  return hora >= 8 && hora < 22;
 };
 
 module.exports = { telegramOsiptel };

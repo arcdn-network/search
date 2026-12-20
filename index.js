@@ -1,10 +1,9 @@
 require('dotenv').config({ quiet: true });
 const express = require('express');
 
-const { client1, client2 } = require('./utils/client');
+const { client } = require('./utils/client');
 const { IS_DEV, NAME, PORT } = require('./utils/config');
 const { loadCommands } = require('./utils/loader');
-const client = IS_DEV ? client1 : client2;
 
 async function bootstrap() {
   try {
