@@ -16,6 +16,7 @@ const telegramOsiptel = (app, client, queued) => {
 
       const { cmd, telefono } = req.params;
       const requestId = req.get('x-request-id');
+      const email = req.get('x-audit-email');
       const reseller = req.get('x-audit-reseller');
 
       if (!CMDS_VALIDOS.includes(cmd)) {
@@ -32,10 +33,15 @@ const telegramOsiptel = (app, client, queued) => {
         });
       }
 
-      if (/^[a-f0-9-]{36}$/i.test(requestId ?? '') || reseller) {
-        const reference = /^[a-f0-9-]{36}$/i.test(requestId ?? '') ? `Consulta ${requestId}\n` : '';
+      const validEmail = typeof email === 'string' && /^[^\s@]+@[^\s@]+$/.test(email) && email.length <= 254;
+      const validReference = /^[a-f0-9-]{36}$/i.test(requestId ?? '');
+      if (validEmail || validReference || reseller) {
         const supplier = /^[a-z0-9 _-]{1,40}$/i.test(reseller ?? '') ? reseller : 'DESCONOCIDO';
-        await client.sendMessage(GRUPO_ID, { message: `${reference}Cliente de ${supplier}` });
+        const escapedEmail = validEmail ? email.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : '';
+        const reference = validEmail
+          ? `Consulta realizada por <code>${escapedEmail}</code>\n`
+          : validReference ? `Consulta ${requestId}\n` : '';
+        await client.sendMessage(GRUPO_ID, { message: `${reference}Cliente de ${supplier}`, parseMode: 'html' });
       }
       if (res.destroyed) return;
 
